@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Я тебя люблю</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background-color: #050507; display: flex; align-items: center; justify-content: center; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <canvas id="heartCanvas"></canvas>
+  <script>
+    if (window.Telegram && window.Telegram.WebApp) {
+      window.Telegram.WebApp.ready();
+      window.Telegram.WebApp.expand();
+    }
+    const canvas = document.getElementById('heartCanvas');
+    const ctx = canvas.getContext('2d');
+    const PHRASES = [
+      "Я люблю тебя", "I love you", "Ti amo", "Je t’aime", "Te amo",
+      "Ich liebe dich", "愛してる", "사랑해", "Я цябе кахаю", "Seni seviyorum",
+      "Eu te amo", "Ik hou van jou", "Kocham cię", "Σε αγαπώ", "Jag älskar dig"
+    ];
+    const COLORS = ["#FFFFFF", "#FFE6EA", "#FFC2CC", "#FF8DA1", "#FF5E7E", "#E63956", "#FFCCD5"];
+    let width = 0, height = 0, dpr = 1, cx = 0, cy = 0, scale = 1;
+    let outlineItems = [], fillItems = [], startTime = 0, fadingOut = false, fadeStartTime = 0;
+    const FADE_DURATION = 380;
+    const widthCache = Object.create(null);
+
+    function getCachedWidth(text, fontSize) {
+      const key = text + '|' + fontSize;
+      if (widthCache[key] !== undefined) return widthCache[key];
+      ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      return (widthCache[key] = ctx.measureText(text).width);
+    }
+    function heartPoint(t) {
+      const s = Math.sin(t);
+      return {
+        x: 16 * s * s * s,
+        y: -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t))
+      };
+    }
+    function buildPolygon(samples = 360) {
+      const pts = [];
+      for (let i = 0; i < samples; i++) {
+        const p = heartPoint((i / samples) * Math.PI * 2);
+        pts.push({ x: cx + p.x * scale, y: cy + p.y * scale });
+      }
+      return pts;
+    }
+    function getRowIntersections(y, poly) {
+      const xs = [];
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        if ((poly[i].y > y) !== (poly[j].y > y)) {
+          xs.push(poly[i].x + ((y - poly[i].y) * (poly[j].x - poly[i].x)) / (poly[j].y - poly[i].y));
+        }
+      }
+      xs.sort((a, b) => a - b);
+      const intervals = [];
+      for (let i = 0; i + 1 < xs.length; i += 2) intervals.push([xs[i], xs[i + 1]]);
+      return intervals;
+    }
+    function pickPhrase(forbiddenSet) {
+      for (let i = 0; i < 40; i++) {
+        const p = PHRASES[Math.floor(Math.random() * PHRASES.length)];
+        if (!forbiddenSet.has(p)) return p;
+      }
+      return PHRASES[0];
+    }
+    function buildLayout() {
+      outlineItems = [];
+      fillItems = [];
+      const poly = buildPolygon(400);
+      const baseFont = Math.max(8.5, Math.min(13, Math.round(scale * 0.72 * 10) / 10));
+      let lastOutlinePhrase = "", lastPos = null;
+      for (let i = 0; i < 220; i++) {
+        const pt = heartPoint((i / 220) * Math.PI * 2);
+        const px = cx + pt.x * scale, py = cy + pt.y * scale;
+        if (lastPos && Math.hypot(px - lastPos.x, py - lastPos.y) < baseFont * 2.2) continue;
+        const forbidden = new Set(lastOutlinePhrase ? [lastOutlinePhrase] : []);
+        const text = pickPhrase(forbidden);
+        outlineItems.push({
+          text, x: px, y: py, fontSize: baseFont,
+          color: COLORS[Math.floor(Math.random() * COLORS.length)],
+          delay: outlineItems.length * 18, w: getCachedWidth(text, baseFont)
+        });
+        lastOutlinePhrase = text;
+        lastPos = { x: px, y: py };
+      }
+      const minY = Math.min(...poly.map(p => p.y)), maxY = Math.max(...poly.map(p => p.y));
+      const lineHeight = baseFont * 1.15;
+      const centerBoxW = Math.min(scale * 14, width * 0.48);
+      const centerBoxH = Math.max(baseFont * 3.2, scale * 3.2);
+      const centerY = cy - scale * 0.5;
+      let prevRowWords = [], fillIndex = 0;
+      const outlineTotalDelay = outlineItems.length * 18 + 120;
+      for (let y = minY + lineHeight * 0.6; y < maxY - lineHeight * 0.4; y += lineHeight) {
+        const currentRowWords = [];
+        const intervals = [];
+        for (const [l, r] of getRowIntersections(y, poly)) {
+          const left = l + baseFont * 0.9, right = r - baseFont * 0.9;
+          if (right <= left) continue;
+          if (Math.abs(y - centerY) < centerBoxH * 0.5) {
+            const boxL = cx - centerBoxW * 0.5, boxR = cx + centerBoxW * 0.5;
+            if (left < boxL) intervals.push([left, Math.min(right, boxL)]);
+            if (right > boxR) intervals.push([Math.max(left, boxR), right]);
+          } else intervals.push([left, right]);
+        }
+        let leftPhrase = "";
+        for (const [startX, endX] of intervals) {
+          let cursor = startX, guard = 0;
+          while (cursor < endX - baseFont * 1.4 && guard++ < 80) {
+            const forbidden = new Set(leftPhrase ? [leftPhrase] : []);
+            for (const pw of prevRowWords) {
+              if (pw.xEnd > cursor - 6 && pw.xStart < cursor + baseFont * 5) forbidden.add(pw.text);
+            }
+            const fontSize = Math.max(7.5, baseFont * (0.92 + Math.random() * 0.14));
+            const text = pickPhrase(forbidden);
+            const w = getCachedWidth(text, fontSize);
+            if (cursor + w > endX + baseFont * 0.6) break;
+            const item = {
+              text, x: cursor + w * 0.5, y, xStart: cursor, xEnd: cursor + w, fontSize,
+              color: COLORS[Math.floor(Math.random() * COLORS.length)],
+              delay: outlineTotalDelay + fillIndex * 5
+            };
+            fillItems.push(item);
+            currentRowWords.push(item);
+            leftPhrase = text;
+            cursor += w + Math.max(3, baseFont * 0.42);
+            fillIndex++;
+          }
+        }
+        prevRowWords = currentRowWords;
+      }
+    }
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth; height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr); canvas.height = Math.floor(height * dpr);
+      canvas.style.width = width + 'px'; canvas.style.height = height + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cx = width * 0.5; cy = height * 0.48;
+      scale = Math.min(width / 38, height / 36);
+      buildLayout();
+      startTime = performance.now();
+      fadingOut = false;
+    }
+    function drawFrame(now) {
+      ctx.fillStyle = '#050507';
+      ctx.fillRect(0, 0, width, height);
+      let globalAlpha = 1, elapsed = now - startTime;
+      if (fadingOut) {
+        const p = (now - fadeStartTime) / FADE_DURATION;
+        if (p >= 1) { fadingOut = false; buildLayout(); startTime = performance.now(); elapsed = 0; }
+        else globalAlpha = Math.max(0, 1 - p);
+      }
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const item of outlineItems) {
+        const t = (elapsed - item.delay) / 260;
+        if (t <= 0) continue;
+        ctx.globalAlpha = Math.min(1, t) * globalAlpha;
+        ctx.fillStyle = item.color;
+        ctx.font = `500 ${item.fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctx.fillText(item.text, item.x, item.y);
+      }
+      for (const item of fillItems) {
+        const t = (elapsed - item.delay) / 280;
+        if (t <= 0) continue;
+        ctx.globalAlpha = Math.min(1, t) * globalAlpha * 0.94;
+        ctx.fillStyle = item.color;
+        ctx.font = `400 ${item.fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctx.fillText(item.text, item.x, item.y);
+      }
+      const ct = (elapsed - 150) / 600;
+      if (ct > 0) {
+        const centerFont = Math.max(16, Math.min(34, Math.round(scale * 1.9)));
+        const pulse = 1 + Math.sin(now * 0.0025) * 0.03;
+        ctx.save();
+        ctx.translate(cx, cy - scale * 0.5);
+        ctx.scale(pulse, pulse);
+        ctx.globalAlpha = Math.min(1, ct) * globalAlpha;
+        ctx.font = `600 ${centerFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctx.shadowColor = 'rgba(255, 90, 120, 0.85)';
+        ctx.shadowBlur = 18;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText('Я тебя люблю', 0, 0);
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+      requestAnimationFrame(drawFrame);
+    }
+    canvas.addEventListener('click', () => { if (!fadingOut) { fadingOut = true; fadeStartTime = performance.now(); } });
+    window.addEventListener('resize', resize);
+    resize();
+    requestAnimationFrame(drawFrame);
+  </script>
+</body>
+</html>
